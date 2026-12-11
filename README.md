@@ -4,9 +4,37 @@ This repository implements an end-to-end **Cloud Threat Detection Engineering & 
 
 ---
 
-## Security Theory & How the Architecture Works
+## How Everything Works Together (In Plain Words)
 
-In cloud security, **defense-in-depth** assumes that application-layer vulnerabilities can eventually be exploited. When an attacker compromises an EC2 web server, their primary objective in AWS is rarely the server itself—it is **stealing the IAM role credentials attached to the instance** and using them from an external machine to exfiltrate sensitive cloud data.
+Imagine setting up a **bank vault with a secret security camera system** and then testing whether the alarm actually rings when someone breaks in:
+
+1. **The Security Camera & Alarm System (Defense):**
+   - **AWS CloudTrail** acts like a security camera recording every single API action that happens inside your AWS account.
+   - **CloudWatch Log Group** is the video tape storage where CloudTrail streams those live JSON logs.
+   - **CloudWatch Metric Filter** is an automated guard watching the tape 24/7 for one specific red flag: _"Did anyone use the web server's IAM role (`WebServerRole`) to list all S3 buckets (`ListBuckets`)?"_ (A normal web server never needs to do that—only a hacker snooping around would.)
+   - **CloudWatch Alarm + Amazon SNS** is the alarm bell + phone call: the moment that red flag appears once, the alarm trips (`IN ALARM`) and SNS immediately emails you.
+
+2. **The Vulnerable Target (Offense Testbed):**
+   - **Amazon EC2 (`t3.micro`)** runs the **IVE World Tour Staff Admin Portal** (Python Flask + SQLite), which has two intentional bugs: a login form vulnerable to **SQL Injection** and a ping tool vulnerable to **Command Injection (RCE)**.
+   - **EC2 IAM Role (`WebServerRole`)** gives the EC2 server permission to read from **Amazon S3** (where `vip-secret-codes.txt` is stored).
+   - When you hack into the web app, steal `WebServerRole`'s temporary credentials from the server's internal metadata service (`169.254.169.254`), and run `aws s3 ls` from outside (CloudShell), CloudTrail records it, the Metric Filter catches it, and SNS emails you.
+
+---
+
+## 4-Phase Build & Validation Plan
+
+- **Phase 1: Write the Modular Terraform & Application Stack (`providers.tf`, `variables.tf`, `monitoring.tf`, `workload.tf`, `app.py`, `outputs.tf`, `.gitignore`)**
+  - Separate the standalone Python Flask web app (`app.py`) from the Terraform infrastructure files, configuring `force_destroy = true` on both S3 buckets so `terraform destroy` deletes every log and data file cleanly in one command.
+- **Phase 2: Deploy to AWS (`terraform apply`) & Confirm SNS Email**
+  - Run `terraform init`, `terraform validate`, and `terraform apply` with your alert email address, then confirm the SNS subscription link in your inbox.
+- **Phase 3: Run the Attack Simulation & Verify the Alarm**
+  - Execute the **SQL Injection → Command Injection (RCE) credential theft → external `aws s3 ls` / `cp`** chain in AWS CloudShell, then verify the `In alarm` state in CloudWatch and the real-time SNS alert email.
+- **Phase 4: Clean Up (`terraform destroy`), Document (`README.md`) & Push to GitHub**
+  - Tear down all AWS resources for **\$0 cost**, document the architecture and visual proof in `README.md`, and push the repository to GitHub.
+
+---
+
+## Security Theory & Architecture Flow
 
 ```text
 [1. Attacker Browser] ──(SQLi + RCE)──► [2. EC2 Web App (Flask + SQLite)]
@@ -40,7 +68,7 @@ In cloud security, **defense-in-depth** assumes that application-layer vulnerabi
 ### 2. The Detection & Alerting Pipeline (Defensive Mechanics)
 
 - **Telemetry Capture (`AWS CloudTrail`):** Every AWS API call—whether made from the Console, SDK, or CLI—is recorded as a structured JSON event by CloudTrail (`eventName`, `userIdentity.arn`, `sourceIPAddress`, and `eventTime`) and streamed into **CloudWatch Logs**.
-- **Behavioral Detection Rule (`CloudWatch Logs Metric Filter`):** A legitimate web application serves HTTP traffic and accesses known buckets; it never enumerates all buckets in an AWS account (`ListBuckets`). Our custom JSON Metric Filter scans incoming CloudTrail events in real time for `{ ($.eventName = "ListBuckets") && ($.userIdentity.arn = "*WebServerRole*") }`, converting suspicious behavior into a numerical security metric (`UnauthorizedS3ListBuckets`).
+- **Behavioral Detection Rule (`CloudWatch Logs Metric Filter`):** A legitimate web application serves HTTP traffic and accesses known buckets; it never enumerates all buckets in an AWS account (`ListBuckets`). Our custom JSON Metric Filter scans incoming CloudTrail events in real time for `{ (\(.eventName = "ListBuckets") && (\).userIdentity.arn = "*WebServerRole*") }`, converting suspicious behavior into a numerical security metric (`UnauthorizedS3ListBuckets`).
 - **Automated Incident Trigger (`CloudWatch Alarm` + `Amazon SNS`):** When `UnauthorizedS3ListBuckets >= 1` within a 60-second evaluation window, the alarm transitions from `OK` to `IN ALARM` and invokes an **Amazon SNS** topic to email the security responder immediately.
 - **Stateless vs. Sticky Alarm Behavior:** With `treat_missing_data = "notBreaching"`, a 1-minute metric alarm automatically returns to `OK` (green) once API calls stop. In production SOC environments, engineers preserve incident visibility via **SNS alert notifications**, **CloudWatch Alarm History**, or `treat_missing_data = "ignore"` so transient credential-theft spikes are never missed.
 
