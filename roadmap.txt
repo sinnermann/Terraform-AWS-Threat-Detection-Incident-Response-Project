@@ -1,0 +1,25 @@
+
+How Everything Works Together (In Plain Words)
+
+Imagine setting up a bank vault with a secret security camera system and then testing whether the alarm actually rings when someone breaks in:
+1. The Security Camera & Alarm System (Defense):
+	• AWS CloudTrail acts like a security camera recording every single API action that happens inside your AWS account.
+	• CloudWatch Log Group is the video tape storage where CloudTrail streams those live JSON logs.
+	• CloudWatch Metric Filter is an automated guard watching the tape 24/7 for one specific red flag: "Did anyone use the web server's IAM role (WebServerRole) to list all S3 buckets (ListBuckets)?" (A normal web server never needs to do that—only a hacker snooping around would).
+	• CloudWatch Alarm + Amazon SNS is the alarm bell + phone call: the moment that red flag appears once, the alarm trips (IN ALARM) and SNS immediately emails you.
+2. The Vulnerable Target (Offense Testbed):
+	• Amazon EC2 (t3.micro) runs the IVE World Tour Staff Admin Portal (Python Flask + SQLite), which has two intentional bugs: a login form vulnerable to SQL Injection and a ping tool vulnerable to Command Injection (RCE).
+	• EC2 IAM Role (WebServerRole) gives the EC2 server permission to read from Amazon S3 (where vip-secret-codes.txt is stored).
+	• When you hack into the web app, steal WebServerRole's temporary credentials from the server's internal metadata service (169.254.169.254), and run aws s3 ls from outside (CloudShell), CloudTrail records it, the Metric Filter catches it, and SNS emails you!
+
+
+Phase Build Plan
+
+• Phase 1: Write the Terraform Stack (variables.tf, main.tf, outputs.tf, .gitignore)
+	• We will put everything into clean, commented Terraform files inside C:\Terraform\AWS-Threat-Detection-Lab\, with force_destroy = true on both S3 buckets so terraform destroy deletes every single file and bucket cleanly in one command.
+• Phase 2: Deploy to AWS (terraform apply) & Confirm SNS Email
+	• Run terraform init and terraform apply (passing your email address so SNS sends your confirmation link right away).
+• Phase 3: Run the Attack Simulation & Verify the Alarm
+	• Trigger the SQL Injection → RCE credential theft → external aws s3 ls / cp in CloudShell, and watch the CloudWatch Alarm trip and email you.
+• Phase 4: Clean Up (terraform destroy), Document (README.md) & Push to GitHub
+	• Tear down all AWS resources for $0 cost, generate a comprehensive README.md with architecture and challenges, and push to a new GitHub repository.
